@@ -200,6 +200,7 @@ class AssetSnapshot:
     blueprint_functions: list[str] = field(default_factory=list)
     blueprint_node_types: list[str] = field(default_factory=list)
     blueprint_flows: list[str] = field(default_factory=list)
+    blueprint_warnings: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
 
 
@@ -533,9 +534,14 @@ def build_snapshot(path: Path) -> AssetSnapshot:
     if summary.parse_error:
         notes.append(f"summary parse issue: {summary.parse_error}")
 
-    blueprint_kind, blueprint_events, blueprint_functions, blueprint_node_types, blueprint_flows = (
-        analyze_blueprint(all_strings, object_paths, tokens)
-    )
+    (
+        blueprint_kind,
+        blueprint_events,
+        blueprint_functions,
+        blueprint_node_types,
+        blueprint_flows,
+        blueprint_warnings,
+    ) = analyze_blueprint(all_strings, object_paths, tokens)
 
     return AssetSnapshot(
         path=path,
@@ -550,19 +556,66 @@ def build_snapshot(path: Path) -> AssetSnapshot:
         blueprint_functions=blueprint_functions,
         blueprint_node_types=blueprint_node_types,
         blueprint_flows=blueprint_flows,
+        blueprint_warnings=blueprint_warnings,
         notes=notes,
     )
 
 
+def analyze_blueprint_call_hints(all_strings: list[str]) -> tuple[list[str], list[str]]:
+    known_hits = stable_unique(s for s in all_strings if s in KNOWN_BP_FUNCTIONS)
+
+    heuristic_hits: list[str] = []
+    call_node_indexes = [i for i, s in enumerate(all_strings) if s == "K2Node_CallFunction"]
+    for index in call_node_indexes:
+        start = max(0, index - 24)
+        end = min(len(all_strings), index + 80)
+        window = all_strings[start:end]
+        for token in window:
+            if token in KNOWN_BP_FUNCTIONS:
+                heuristic_hits.append(token)
+                continue
+            if token in GENERIC_BP_EXACT:
+                continue
+            if token in GENERIC_BP_TOKENS:
+                continue
+            if token.startswith(GENERIC_BP_PREFIXES):
+                continue
+            if token.startswith("ENode"):
+                continue
+            if token.startswith("ExecuteUbergraph_"):
+                continue
+            if token.startswith("K2Node_"):
+                continue
+            if "." in token or "/" in token or "::" in token:
+                continue
+            if HEX_RE.match(token):
+                continue
+            if not PASCAL_RE.match(token):
+                continue
+            if len(token) < 5 or len(token) > 40:
+                continue
+            if token.endswith("Property") or token.endswith("Class") or token.endswith("Graph"):
+                continue
+            if token.startswith("BP_"):
+                continue
+            if token in KNOWN_BP_EVENTS:
+                continue
+            if not token.startswith(FUNCTION_PREFIXES):
+                continue
+            heuristic_hits.append(token)
+
+    return known_hits, stable_unique(heuristic_hits)
+
+
 def analyze_blueprint(
     all_strings: list[str], object_paths: list[str], tokens: list[str]
-) -> tuple[str | None, list[str], list[str], list[str], list[str]]:
+) -> tuple[str | None, list[str], list[str], list[str], list[str], list[str]]:
     string_set = set(all_strings)
     token_set = set(tokens)
     combined = string_set | token_set
 
     if "/Script/BlueprintGraph" not in object_paths and "EventGraph" not in combined:
-        return None, [], [], [], []
+        return None, [], [], [], [], []
 
     node_types = sorted(
         stable_unique(
@@ -573,43 +626,10 @@ def analyze_blueprint(
         stable_unique(KNOWN_BP_EVENTS[token] for token in combined if token in KNOWN_BP_EVENTS)
     )
 
-    known_functions: list[str] = []
-    heuristic_functions: list[str] = []
-    for token in combined:
-        if token in KNOWN_BP_FUNCTIONS:
-            known_functions.append(token)
-            continue
-        if token.startswith("ExecuteUbergraph_"):
-            continue
-        if token.startswith("K2Node_"):
-            continue
-        if token in GENERIC_BP_TOKENS:
-            continue
-        if token in GENERIC_BP_EXACT:
-            continue
-        if token.startswith(GENERIC_BP_PREFIXES):
-            continue
-        if token.startswith("ENode"):
-            continue
-        if "." in token or "/" in token or "::" in token:
-            continue
-        if HEX_RE.match(token):
-            continue
-        if not PASCAL_RE.match(token):
-            continue
-        if len(token) < 5 or len(token) > 40:
-            continue
-        if token.endswith("Property") or token.endswith("Class") or token.endswith("Graph"):
-            continue
-        if token.startswith("BP_"):
-            continue
-        if token in KNOWN_BP_EVENTS:
-            continue
-        if not token.startswith(FUNCTION_PREFIXES):
-            continue
-        heuristic_functions.append(token)
-
-    functions = sorted(stable_unique(known_functions)) + sorted(stable_unique(heuristic_functions))
+    known_functions, heuristic_functions = analyze_blueprint_call_hints(all_strings)
+    functions = list(known_functions)
+    if not functions:
+        functions = heuristic_functions[:5]
 
     flows: list[str] = []
     if events and functions:
@@ -623,7 +643,13 @@ def analyze_blueprint(
     elif events:
         flows.extend(f"{event} -> (no callable node identified)" for event in events[:3])
 
-    return "Blueprint", events, functions[:20], node_types[:20], flows[:10]
+    warnings: list[str] = []
+    if "This node is disabled and will not be called." in string_set:
+        warnings.append("contains disabled Blueprint nodes")
+    if not known_functions and "K2Node_CallFunction" in node_types:
+        warnings.append("call-function nodes detected, but callable target could not be resolved")
+
+    return "Blueprint", events, functions[:20], node_types[:20], flows[:10], warnings
 
 
 def print_summary(snapshot: AssetSnapshot) -> None:
@@ -695,6 +721,10 @@ def print_summary(snapshot: AssetSnapshot) -> None:
         if snapshot.blueprint_flows:
             print("  heuristic_flows:")
             for item in snapshot.blueprint_flows:
+                print(f"    {item}")
+        if snapshot.blueprint_warnings:
+            print("  warnings:")
+            for item in snapshot.blueprint_warnings:
                 print(f"    {item}")
     if snapshot.tokens:
         print("tokens:")
@@ -780,6 +810,7 @@ def print_diff(old: AssetSnapshot, new: AssetSnapshot) -> int:
     lines.extend(diff_lists("blueprint callable hints", old.blueprint_functions, new.blueprint_functions))
     lines.extend(diff_lists("blueprint node types", old.blueprint_node_types, new.blueprint_node_types))
     lines.extend(diff_lists("blueprint heuristic flows", old.blueprint_flows, new.blueprint_flows))
+    lines.extend(diff_lists("blueprint warnings", old.blueprint_warnings, new.blueprint_warnings))
     lines.extend(diff_lists("tokens", old.tokens[:150], new.tokens[:150], limit=20))
 
     old_notes = [n for n in old.notes if n]

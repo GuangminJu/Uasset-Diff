@@ -22,6 +22,7 @@ This is a heuristic tool, not a full Unreal serializer.
   - node types: `K2Node_Event`, `K2Node_CallFunction`
   - callable hints: `PrintString`, `SetActorLocation`, `CreateWidget`
   - heuristic flows: `BeginPlay -> PrintString`
+  - warnings: `contains disabled Blueprint nodes`
 
 ## What It Does Not Do
 
@@ -163,6 +164,13 @@ BeginPlay -> PrintString
 ```
 
 This is useful for review, but it is only a best-effort guess.
+
+When the tool sees Blueprint call nodes but cannot resolve the actual function target, it now reports that explicitly instead of inventing a likely flow:
+
+```text
+warnings:
+  call-function nodes detected, but callable target could not be resolved
+```
 
 ## Roadmap
 
