@@ -56,6 +56,12 @@ Summarize one asset:
 python .\uasset_diff.py summary D:\Path\To\Asset.uasset
 ```
 
+Verbose summary with low-level extracted lists:
+
+```powershell
+python .\uasset_diff.py summary --verbose D:\Path\To\Asset.uasset
+```
+
 Compare two assets:
 
 ```powershell
@@ -89,6 +95,8 @@ If you see a line like this:
 it means the tool intentionally truncated a noisy list and only showed the first 40 items.
 
 The goal is to keep the diff readable. The underlying asset still contains more extracted tokens, but printing all of them usually makes review worse.
+
+By default, the summary output now hides low-value raw lists such as `tokens` and `name_map`. Use `--verbose` if you want the low-level extraction view.
 
 ## TortoiseGit Integration
 

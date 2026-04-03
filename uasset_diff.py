@@ -204,6 +204,15 @@ class AssetSnapshot:
     notes: list[str] = field(default_factory=list)
 
 
+def classify_object_paths(paths: list[str]) -> tuple[list[str], list[str], list[str]]:
+    asset_refs = stable_unique(p for p in paths if p.startswith("/Game/") or p.startswith("/Engine/"))
+    script_refs = stable_unique(p for p in paths if p.startswith("/Script/"))
+    class_refs = stable_unique(
+        p for p in paths if "Class'" in p or "BlueprintGeneratedClass'" in p or p.endswith(".h")
+    )
+    return asset_refs, script_refs, class_refs
+
+
 class Reader:
     def __init__(self, data: bytes):
         self.data = data
@@ -652,8 +661,9 @@ def analyze_blueprint(
     return "Blueprint", events, functions[:20], node_types[:20], flows[:10], warnings
 
 
-def print_summary(snapshot: AssetSnapshot) -> None:
+def print_summary(snapshot: AssetSnapshot, verbose: bool = False) -> None:
     s = snapshot.summary
+    asset_refs, script_refs, class_refs = classify_object_paths(snapshot.object_paths)
     print(f"file: {snapshot.path}")
     print(f"size: {snapshot.size}")
     print(f"sha256: {snapshot.sha256}")
@@ -688,16 +698,34 @@ def print_summary(snapshot: AssetSnapshot) -> None:
             print(f"{key}: {value}")
     if s.folder_name is not None:
         print(f"folder_name: {s.folder_name!r}")
+    if asset_refs:
+        print("asset_references:")
+        for item in asset_refs[:MAX_OUTPUT_ITEMS]:
+            print(f"  {item}")
+        if len(asset_refs) > MAX_OUTPUT_ITEMS:
+            print(f"  ... {len(asset_refs) - MAX_OUTPUT_ITEMS} more")
+    if class_refs:
+        print("class_references:")
+        for item in class_refs[:MAX_OUTPUT_ITEMS]:
+            print(f"  {item}")
+        if len(class_refs) > MAX_OUTPUT_ITEMS:
+            print(f"  ... {len(class_refs) - MAX_OUTPUT_ITEMS} more")
+    if verbose and script_refs:
+        print("script_references:")
+        for item in script_refs[:MAX_OUTPUT_ITEMS]:
+            print(f"  {item}")
+        if len(script_refs) > MAX_OUTPUT_ITEMS:
+            print(f"  ... {len(script_refs) - MAX_OUTPUT_ITEMS} more")
     if snapshot.notes:
         for note in snapshot.notes:
             print(f"note: {note}")
-    if snapshot.name_map:
+    if verbose and snapshot.name_map:
         print("name_map:")
         for name in snapshot.name_map[:MAX_OUTPUT_ITEMS]:
             print(f"  {name}")
         if len(snapshot.name_map) > MAX_OUTPUT_ITEMS:
             print(f"  ... {len(snapshot.name_map) - MAX_OUTPUT_ITEMS} more")
-    if snapshot.object_paths:
+    if verbose and snapshot.object_paths:
         print("object_paths:")
         for item in snapshot.object_paths[:MAX_OUTPUT_ITEMS]:
             print(f"  {item}")
@@ -726,7 +754,7 @@ def print_summary(snapshot: AssetSnapshot) -> None:
             print("  warnings:")
             for item in snapshot.blueprint_warnings:
                 print(f"    {item}")
-    if snapshot.tokens:
+    if verbose and snapshot.tokens:
         print("tokens:")
         for item in snapshot.tokens[:MAX_OUTPUT_ITEMS]:
             print(f"  {item}")
@@ -803,15 +831,16 @@ def print_diff(old: AssetSnapshot, new: AssetSnapshot) -> int:
     lines: list[str] = []
     lines.append(f"old: {old.path}")
     lines.append(f"new: {new.path}")
+    old_asset_refs, old_script_refs, old_class_refs = classify_object_paths(old.object_paths)
+    new_asset_refs, new_script_refs, new_class_refs = classify_object_paths(new.object_paths)
     lines.extend(diff_scalars(old, new))
-    lines.extend(diff_lists("name_map", old.name_map, new.name_map))
-    lines.extend(diff_lists("object_paths", old.object_paths, new.object_paths))
+    lines.extend(diff_lists("asset references", old_asset_refs, new_asset_refs))
+    lines.extend(diff_lists("class references", old_class_refs, new_class_refs))
     lines.extend(diff_lists("blueprint events", old.blueprint_events, new.blueprint_events))
     lines.extend(diff_lists("blueprint callable hints", old.blueprint_functions, new.blueprint_functions))
     lines.extend(diff_lists("blueprint node types", old.blueprint_node_types, new.blueprint_node_types))
     lines.extend(diff_lists("blueprint heuristic flows", old.blueprint_flows, new.blueprint_flows))
     lines.extend(diff_lists("blueprint warnings", old.blueprint_warnings, new.blueprint_warnings))
-    lines.extend(diff_lists("tokens", old.tokens[:150], new.tokens[:150], limit=20))
 
     old_notes = [n for n in old.notes if n]
     new_notes = [n for n in new.notes if n]
@@ -840,6 +869,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     summary_parser = subparsers.add_parser("summary", help="emit a text summary for one asset")
     summary_parser.add_argument("file", type=Path)
+    summary_parser.add_argument(
+        "--verbose",
+        action="store_true",
+        help="include low-level extracted lists such as name_map, object_paths, and tokens",
+    )
 
     diff_parser = subparsers.add_parser("diff", help="compare two assets")
     diff_parser.add_argument("old_file", type=Path)
@@ -854,7 +888,7 @@ def main(argv: list[str]) -> int:
 
     if args.command == "summary":
         snapshot = build_snapshot(args.file)
-        print_summary(snapshot)
+        print_summary(snapshot, verbose=args.verbose)
         return 0
 
     if args.command == "diff":
